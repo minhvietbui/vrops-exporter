@@ -1,13 +1,13 @@
 from urllib3 import disable_warnings
 from urllib3 import exceptions
 from tools.helper import chunk_list, remove_html_tags
-from threading import Thread
 import requests
 import json
 import os
-import queue
 import logging
 import re
+import asyncio
+import aiohttp
 
 logger = logging.getLogger('vrops-exporter')
 
@@ -243,15 +243,15 @@ class Vrops:
         return self.get_resources(target, token, adapterkind="VMWARE", resourcekinds=[resourcekind],
                                   uuids=parent_uuids, query_specs=self._set_query_specs(query_specs, resourcekind))
 
-    def get_vms(self, target, token, parent_uuids, vcenter_uuid, query_specs):
+    async def get_vms(self, target, token, parent_uuids, vcenter_uuid, query_specs):
         if not parent_uuids:
             logger.debug(f'No parent resources for virtual machines from {target}')
             return [], 400, 0
         resourcekind = 'VirtualMachine'
         q_specs = self._set_query_specs(query_specs, resourcekind)
-        amount_vms, http_code, _ = self.get_latest_stats_multiple(target, token, [vcenter_uuid],
-                                                                       ['summary|total_number_vms'],
-                                                                       'Inventory')
+        amount_vms, http_code, _ = await self.get_latest_stats_multiple(target, token, [vcenter_uuid],
+                                                                         ['summary|total_number_vms'],
+                                                                         'Inventory')
 
         number_of_vms = amount_vms[0].get('stat-list', {}).get('stat', [])[0].get('data', [0])[0] if \
             http_code == 200 and amount_vms else 0
@@ -326,12 +326,11 @@ class Vrops:
     def _set_query_specs(self, query_specs, resourcekind):
         return query_specs.get(resourcekind) if resourcekind in query_specs else query_specs.get('default', {})
 
-    def get_latest_values_multiple(self, target: str, token: str,
-                                   uuids: list,
-                                   keys: list,
-                                   collector: str,
-                                   kind: str = None) -> (list, int, float):
-
+    async def get_latest_values_multiple(self, target: str, token: str,
+                                         uuids: list,
+                                         keys: list,
+                                         collector: str,
+                                         kind: str = None) -> (list, int, float):
         # vrops can not handle more than 1000 uuids for stats
         uuids_chunked = list(chunk_list(uuids, 1000)) if kind == 'stats' else [uuids]
 
@@ -344,10 +343,6 @@ class Vrops:
             'Authorization': f"vRealizeOpsToken {token}"
         }
 
-        q = queue.Queue()
-        thread_list = list()
-        chunk_iteration = 0
-
         logger.debug('>----------------------- get_latest_values_multiple')
         logger.debug(f'target   : {target}')
         logger.debug(f'collector: {collector}')
@@ -355,24 +350,22 @@ class Vrops:
         for k in keys:
             logger.debug(f'key  : {k}')
 
-        for uuid_list in uuids_chunked:
-            chunk_iteration += 1
-            t = Thread(target=Vrops._get_chunk,
-                       args=(q, uuid_list, url, headers, keys, target, kind, collector, chunk_iteration))
-            thread_list.append(t)
-            t.start()
-        for t in thread_list:
-            t.join()
+        async with aiohttp.ClientSession(headers=headers) as session:
+            tasks = []
+            for i, uuid_list in enumerate(uuids_chunked):
+                tasks.append(
+                    asyncio.ensure_future(self._get_chunk(session, uuid_list, url, keys, target, kind, collector, i)))
+
+            results = await asyncio.gather(*tasks)
 
         return_list = list()
         response_status_codes = list()
         response_time_elapsed = list()
 
-        while not q.empty():
-            returned_chunks = q.get()
-            response_time_elapsed.append(returned_chunks[2])
-            response_status_codes.append(returned_chunks[1])
-            return_list.extend(returned_chunks[0])
+        for result in results:
+            return_list.extend(result[0])
+            response_status_codes.append(result[1])
+            response_time_elapsed.append(result[2])
 
         logger.debug(f'Amount uuids: {len(uuids)}')
         logger.debug(f'Fetched     : {len({r.get("resourceId") for r in return_list})}')
@@ -386,7 +379,7 @@ class Vrops:
     def get_latest_stats_multiple(self, target: str, token: str, uuids: list, keys: list, collector: str):
         return self.get_latest_values_multiple(target, token, uuids, keys, collector, kind='stats')
 
-    def _get_chunk(q, uuid_list, url, headers, keys, target, kind, collector, chunk_iteration):
+    async def _get_chunk(self, session, uuid_list, url, keys, target, kind, collector, chunk_iteration):
         logger.debug(f'chunk: {chunk_iteration}')
 
         querystring = {
@@ -408,33 +401,28 @@ class Vrops:
 
         disable_warnings(exceptions.InsecureRequestWarning)
         try:
-            response = requests.post(url,
-                                     params=querystring,
-                                     data=json.dumps(payload),
-                                     verify=False,
-                                     headers=headers,
-                                     timeout=60)
-        except requests.exceptions.ReadTimeout as e:
+            async with session.post(url,
+                                    params=querystring,
+                                    data=json.dumps(payload),
+                                    verify_ssl=False,
+                                    timeout=60) as response:
+                if response.status == 200:
+                    try:
+                        data = await response.json()
+                        return [data.get('values', []), response.status, response.headers.get("Request-Time", 0)]
+                    except json.decoder.JSONDecodeError as e:
+                        logger.error(f'Catching JSONDecodeError for {collector}, target: {collector}, chunk_iteration: '
+                                     f'{chunk_iteration} - Error: {e}')
+                        return [[], response.status, response.headers.get("Request-Time", 0)]
+                else:
+                    logger.error(f'Return code: {response.status} != 200 for {collector} : {await response.text()}')
+                    return [[], response.status, response.headers.get("Request-Time", 0)]
+        except asyncio.TimeoutError as e:
             logger.error(f'{collector} has timed out getting latest data from: {target} - Error: {e}')
-            q.put([[], 504, 999])
-            return
+            return [[], 504, 999]
         except Exception as e:
             logger.error(f'{collector} has problems getting latest data from: {target} - Error: {e}')
-            q.put([[], 503, 999])
-            return
-
-        if response.status_code == 200:
-            try:
-                q.put([response.json().get('values', []), response.status_code, response.elapsed.total_seconds()])
-            except json.decoder.JSONDecodeError as e:
-                logger.error(f'Catching JSONDecodeError for {collector}, target: {collector}, chunk_iteration: '
-                             f'{chunk_iteration} - Error: {e}')
-                q.put([[], response.status_code, response.elapsed.total_seconds()])
-                return
-        else:
-            logger.error(f'Return code: {response.status_code} != 200 for {collector} : {response.text}')
-            q.put([[], response.status_code, response.elapsed.total_seconds()])
-            return
+            return [[], 503, 999]
 
     def get_project_ids(target: str, token: str, uuids: list, collector: str) -> (list, int):
         logger.debug('>---------------------------------- get_project_ids')

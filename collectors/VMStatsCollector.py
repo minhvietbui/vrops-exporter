@@ -10,8 +10,8 @@ class VMStatsCollector(StatsCollector):
                             'internal_name', 'instance_uuid', 'project']
         self.project_ids = True
 
-    def get_resource_uuids(self):
-        return self.get_vms_by_target()
+    async def get_resource_uuids(self):
+        return await self.get_vms_by_target()
 
     def get_labels(self, resource_id, project_ids):
         project_id = [vm_id_project_mapping[resource_id] for vm_id_project_mapping in project_ids if

@@ -13,28 +13,28 @@ class StatsCollector(BaseCollector):
     def get_labels(self, resource_id: str, project_ids: list):
         raise NotImplementedError("Please Implement this method")
 
-    def collect(self):
+    async def collect(self):
         self.collect_running = True
         logger.info(f'{self.name} starts with collecting the metrics')
 
-        token = self.get_target_tokens()
+        token = await self.get_target_tokens()
         token = token.setdefault(self.target, '')
         if not token:
             logger.warning(f'skipping {self.target} in {self.name}, no token')
             return
 
-        uuids = self.get_resource_uuids()
+        uuids = await self.get_resource_uuids()
         if not uuids:
             logger.warning(f'skipping {self.target} in {self.name}, no resources')
             return
 
         metrics = self.generate_metrics(label_names=self.label_names)
-        project_ids = self.get_project_ids_by_target() if self.project_ids else []
-        values, api_responding, response_time = self.vrops.get_latest_stats_multiple(self.target,
-                                                                                     token,
-                                                                                     uuids,
-                                                                                     [m for m in metrics],
-                                                                                     self.name)
+        project_ids = await self.get_project_ids_by_target() if self.project_ids else []
+        values, api_responding, response_time = await self.vrops.get_latest_stats_multiple(self.target,
+                                                                                             token,
+                                                                                             uuids,
+                                                                                             [m for m in metrics],
+                                                                                             self.name)
         yield self.create_api_response_code_metric(self.name, api_responding)
         yield self.create_api_response_time_metric(self.name, response_time)
         yield self.number_of_metrics_to_collect(self.name, len(metrics))

@@ -23,22 +23,22 @@ class AlertCollector(BaseCollector):
     def describe(self):
         yield InfoMetricFamily(f'vrops_{self.vrops_entity_name}_alert', 'vrops-exporter', )
 
-    def collect(self):
+    async def collect(self):
         logger.info(f'{self.name} starts with collecting the alerts')
 
-        token = self.get_target_tokens()
+        token = await self.get_target_tokens()
         token = token.setdefault(self.target, '')
         if not token:
             logger.warning(f'skipping {self.target} in {self.name}, no token')
             return
 
         # Mapping uuids to names
-        self.get_resource_uuids()
+        await self.get_resource_uuids()
         alert_config = self.read_collector_config()['alerts']
 
         alert_metric = self.generate_alert_metrics(
             label_names=self.label_names)
-        project_ids = self.get_project_ids_by_target() if self.project_ids else []
+        project_ids = await self.get_project_ids_by_target() if self.project_ids else []
         alerts, api_responding, api_response_time = \
             self.vrops.get_alerts(self.target, token,
                                   resourcekinds=self.resourcekind,
