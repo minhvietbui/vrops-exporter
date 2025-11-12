@@ -14,21 +14,21 @@ class SDRSPropertiesCollector(PropertiesCollector):
                 "config|sdrsconfig|vmStorageAntiAffinityRules"
                 ]
 
-    def get_resource_uuids(self):
-        return self.get_SDRS_clusters_by_target()
+    async def get_resource_uuids(self):
+        return await self.get_SDRS_clusters_by_target()
 
     def get_labels(self, resource_id, project_ids):
         return [self.sdrs_clusters[resource_id]['name'],
                 self.sdrs_clusters[resource_id]['vcenter'],
                 self.sdrs_clusters[resource_id]['parent_dc_name'].lower()] if resource_id in self.sdrs_clusters else []
 
-    def unlock_nested_values(self, statkey, metric_value):
+    async def unlock_nested_values(self, statkey, metric_value):
 
         match statkey:
             case "config|sdrsconfig|vmStorageAntiAffinityRules":
-                return self.config_sdrsconfig_vmStorageAntiAffinityRules(metric_value)
+                return await self.config_sdrsconfig_vmStorageAntiAffinityRules(metric_value)
 
-    def config_sdrsconfig_vmStorageAntiAffinityRules(self, metric_value):
+    async def config_sdrsconfig_vmStorageAntiAffinityRules(self, metric_value):
 
         try:
             metric_value = json.loads(metric_value)
@@ -44,7 +44,7 @@ class SDRSPropertiesCollector(PropertiesCollector):
         rule_label_values = []
 
         for i, rule in enumerate(rules):
-            mapped_vms = self.vm_mapping_helper(rule.get('virtualMachines', []))
+            mapped_vms = await self.vm_mapping_helper(rule.get('virtualMachines', []))
             for vm in mapped_vms:
                 rule_label_values.append([
                     f'{i+1}/{amount_rules}',
@@ -55,9 +55,9 @@ class SDRSPropertiesCollector(PropertiesCollector):
                     ])
         return rule_labels, rule_label_values, 1
 
-    def vm_mapping_helper(self, vm_list):
+    async def vm_mapping_helper(self, vm_list):
         mapped_vms = []
-        vms = self.get_vms(self.target)
+        vms = await self.get_vms(self.target)
         for rule_vm in vm_list:
             for vm in vms:
                 if rule_vm == vms[vm].get('internal_name'):

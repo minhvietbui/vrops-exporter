@@ -7,6 +7,7 @@ import os
 import logging
 import random
 import signal
+import asyncio
 
 
 def parse_params(logger):
@@ -89,8 +90,12 @@ def exit_gracefully(no, frm):
     sys.exit(0)
 
 
-if __name__ == '__main__':
+async def main():
     logger = logging.getLogger('vrops-exporter')
     options = parse_params(logger)
     signal.signal(signal.SIGTERM, exit_gracefully)
-    InventoryBuilder(os.environ.get('TARGET'), os.environ['PORT'], os.environ['SLEEP'])
+    inventory_builder = InventoryBuilder(os.environ.get('TARGET'), os.environ['PORT'], os.environ['SLEEP'])
+    await inventory_builder.query_inventory_permanent()
+
+if __name__ == '__main__':
+    asyncio.run(main())

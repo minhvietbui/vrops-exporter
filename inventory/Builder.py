@@ -36,7 +36,7 @@ class InventoryBuilder:
     def read_inventory_config(self):
         return yaml_read(os.environ['INVENTORY_CONFIG'])
 
-    def query_inventory_permanent(self):
+    async def query_inventory_permanent(self):
         # first iteration to fill is 1. while this is not ready,
         # curl to /iteration would still report 0 to wait for actual data
         self.iteration = 1
@@ -56,7 +56,7 @@ class InventoryBuilder:
             logger.info(f'real run {self.iteration}')
             start_time = time.time()
             vrops_short_name = self.target.split('.')[0]
-            self.query_vrops(self.target, vrops_short_name, self.iteration)
+            await self.query_vrops(self.target, vrops_short_name, self.iteration)
 
             self.provide_vcenters()
             self.provide_datacenters()
@@ -88,7 +88,7 @@ class InventoryBuilder:
             logger.info(f'Inventory relaxing before going to work again in {self.sleep}s')
             time.sleep(int(self.sleep))
 
-    def query_vrops(self, target, vrops_short_name, iteration):
+    async def query_vrops(self, target, vrops_short_name, iteration):
         vrops = Vrops()
         logger.info(f'Querying {target}')
         token, self.response_codes[target]["token"], self.response_times[target]["token"] = Vrops.get_token(target=target)
@@ -102,7 +102,7 @@ class InventoryBuilder:
         inventory_config = self.read_inventory_config()
         query_specs = inventory_config.get('query_specs', {})
 
-        vcenter_adapter = self.create_vcenter_objects(vrops, target, token, query_specs)
+        vcenter_adapter = await self.create_vcenter_objects(vrops, target, token, query_specs)
         nsxt_adapter = self.create_nsxt_objects(vrops, target, token, query_specs)
         vcops_adapter = self.create_vcops_objects(vrops, target, token, inventory_config)
         sddc_adapter = self.create_sddc_health_objects(vrops, target, token, inventory_config)
@@ -119,7 +119,7 @@ class InventoryBuilder:
             Vrops.get_service_states(vrops, target, token)
         return True
 
-    def create_vcenter_objects(self, vrops, target: str, token: str, query_specs: dict):
+    async def create_vcenter_objects(self, vrops, target: str, token: str, query_specs: dict):
         vcenter_adapter_list, self.response_codes[target]["vcenter"], self.response_times[target]["vcenter"] = Vrops.get_vcenter_adapter(vrops, target, token)
 
         if not vcenter_adapter_list:
@@ -149,7 +149,7 @@ class InventoryBuilder:
 
             # we need the vcenter to estimate the amount of virtual machines for the request
             vms, self.response_codes[target]["vms"], self.response_times[target]["vms"] = \
-                Vrops.get_vms(vrops, target, token, [hs.uuid for hs in hosts], vcenter_adapter.uuid, query_specs=query_specs)
+                await Vrops.get_vms(vrops, target, token, [hs.uuid for hs in hosts], vcenter_adapter.uuid, query_specs=query_specs)
             for dc in datacenter:
                 if dc.parent == vcenter_adapter.uuid:
                     vcenter_adapter.datacenter.append(dc)
